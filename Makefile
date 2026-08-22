@@ -1,5 +1,5 @@
 CC = g++
-CXXFLAGS = -Wall -Wextra -O2 -std
+CXXFLAGS = -Wall -Wextra -O2 -std=c++20
 TARGET = main
 
 # 소스 파일 디렉토리

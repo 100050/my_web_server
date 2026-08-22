@@ -1,7 +1,40 @@
 #include <iostream>
+#include <string>
+#include <unistd.h>
+#include "socket.h"
+#include "http.h"
+#include "request_handler.h"
+#include "config.h"
 
 int main() {
-    std::cout << "Hello World" << std::endl;
-    
+    auto [server_fd, address] = create_socket(); 
+
+    if (server_fd == -1) return 1;
+
+    std::cout << "server start" << std::endl; 
+    std::cout << "server address: " << config::IP << ":" << config::PORT << std::endl;
+
+    while (true) {
+        int addrlen = sizeof(address);
+        int new_socket = accept(server_fd, (struct sockaddr*)&address, (socklen_t*)&addrlen);
+
+        // raw data 받기
+        std::string raw_data = receive_raw_data(new_socket);
+        // http 요청 파싱
+        HttpRequest request = parse_http_request(raw_data);
+        // 요청 사항 처리
+        std::optional<std::string> result = handle_request(request);
+        // http 응답 만들기
+        HttpRespone respone = make_http_respone(result);
+        // raw data로 변환
+        raw_data = serialize_http_respone(respone);
+        // raw data 전송
+        send_raw_data(new_socket, raw_data);
+
+        close(new_socket);
+    }
+
+    close(server_fd);
+
     return 0;
 }
