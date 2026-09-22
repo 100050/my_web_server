@@ -11,8 +11,6 @@ std::optional<std::string> serve_static_file(const HttpRequest& request) {
 
     fs::path target = current_dir / fs::path(request.target).relative_path().lexically_normal();
     
-    std::cout << "path: " << target << std::endl;
-    
     if (!fs::exists(target) || !fs::is_regular_file(target)) {
         if (config::NOTFOUND_PATH) {
             uintmax_t size = fs::file_size(target);

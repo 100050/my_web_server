@@ -7,6 +7,7 @@ namespace config {
     constexpr int PORT{8080}; 
     constexpr int BACKLOG{1024}; /** listen에서 큐에 넣을 수 있는 최대 요청 수 */
 
+    constexpr size_t THREAD_NUM{3};
     constexpr std::optional<int> CACHE_MAX_AGE{3600};
 
     constexpr std::optional<std::string_view> NOTFOUND_PATH{}; /** 404인 경우 보낼 html 경로 */

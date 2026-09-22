@@ -1,13 +1,15 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 #include "socket.h"
 #include "http.h"
 #include "request_handler.h"
 #include "config.h"
+#include "thread_pool.h"
 
-void worker(std::stop_token, int new_socket) {
+void worker(int new_socket) {
 
     std::cout << "[스레드 " << std::this_thread::get_id() << "] 소켓: " << new_socket << " 처리 중...\n";
     
@@ -22,12 +24,15 @@ void worker(std::stop_token, int new_socket) {
     // raw data로 변환
     raw_data = serialize_http_respone(respone);
     // raw data 전송
+    std::cout << new_socket << " " << request.target << " " << respone.message << std::endl;
     send_raw_data(new_socket, raw_data);
     
     close(new_socket);
 }
 
 int main() {
+    ThreadPool thread_pool{ config::THREAD_NUM };
+
     auto [server_fd, address] = create_socket(); 
 
     if (server_fd == -1) return 1;
@@ -40,8 +45,7 @@ int main() {
         int new_socket = accept(server_fd, (struct sockaddr*)&address, (socklen_t*)&addrlen);
         
         // 새로운 쓰레드 생성
-        std::jthread jt(worker, new_socket);
-        jt.detach();
+        thread_pool.enqueue(worker, new_socket);
     }
 
     close(server_fd);

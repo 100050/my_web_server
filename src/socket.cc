@@ -19,6 +19,7 @@ std::pair<int, sockaddr_in> create_socket() {
 
     if (bind(server_fd, (struct sockaddr*)&address, sizeof(address)) == -1) {
         std::cerr << "bind 실패" << std::endl;
+        
         return {-1, {}};
     }
 
@@ -48,9 +49,6 @@ std::string receive_raw_data(const int new_socket) {
         n = read(new_socket, buffer, size);
         request.append(buffer, n);
     } 
-
-    std::cout << "request" << std::endl;
-    std::cout << request << std::endl;
 
     return request;
 }
