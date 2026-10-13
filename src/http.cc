@@ -53,7 +53,8 @@ HttpRespone make_http_respone(const std::optional<std::string>& result) {
     
         respone.headers["Content-Type"] = "text/html; charset=utf-8";
         respone.headers["Content-Length"] = std::to_string(result->length());
-        respone.headers["Connection"] = "close";
+        respone.headers["Connection"] = "keep-alive";
+        respone.headers["Keep-Alive"] = "timeout=" + std::to_string(config::TIMEOUT/1000);
         
         respone.body = *result;
     }
@@ -85,7 +86,8 @@ HttpRespone make_http_respone(const std::optional<std::string>& result) {
 
         respone.headers["Content-Type"] = content_type;
         respone.headers["Content-Length"] = std::to_string(notFound.length());
-        respone.headers["Connection"] = "close";
+        respone.headers["Connection"] = "keep-alive";
+        respone.headers["Keep-Alive"] = "timeout=" + std::to_string(config::TIMEOUT/1000);
         
         respone.body = notFound;    
     }

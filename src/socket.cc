@@ -1,11 +1,12 @@
 #include <iostream>
+#include <syncstream>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "socket.h"
 #include "config.h"
 
 std::pair<int, sockaddr_in> create_socket() {
-    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+    int server_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
     
     if (server_fd == -1) {
         std::cerr << "socket 실패" << std::endl;
@@ -35,18 +36,33 @@ std::string receive_raw_data(const int new_socket) {
     std::string request;
     char buffer[4096] = {0};
     ssize_t n = 0;
+    ssize_t offset = 0;
 
-    while (request.find("\r\n\r\n", request.length() - n) == std::string::npos) {
+    while (request.find("\r\n\r\n", offset) == std::string::npos) {
         n = read(new_socket, buffer, 4096);
-        
+        if (n < 0) {
+            std::cerr << "read 실패" << std::endl;
+            return "";
+        }
+        else if (n == 0) {
+            return "";
+        }
+        offset = std::max(0l, static_cast<ssize_t>(request.size()) - 3);
         request.append(buffer, n);
     }
 
-    int offset = request.find("Content-Length: ");
-    int size = 4096;
+    offset = request.find("Content-Length: ");
     if (offset != std::string::npos) {
+        offset += 17;
         int size = std::stoi(request.substr(offset, request.find("\r\n", offset) - offset));
         n = read(new_socket, buffer, size);
+        if (n < 0) {
+            std::cerr << "read 실패" << std::endl;
+            return "";
+        }
+        else if (n == 0) {
+            return "";
+        }
         request.append(buffer, n);
     } 
 
