@@ -39,6 +39,7 @@ std::string receive_raw_data(const int new_socket) {
     ssize_t offset = 0;
 
     while (request.find("\r\n\r\n", offset) == std::string::npos) {
+        
         n = read(new_socket, buffer, 4096);
         if (n < 0) {
             std::cerr << "read 실패" << std::endl;

@@ -10,7 +10,8 @@ namespace config {
     constexpr size_t THREAD_NUM{3};
     constexpr int TIMEOUT{5000}; /** connection이 끊길 때까지 시간 */
     constexpr std::optional<int> CACHE_MAX_AGE{3600};
-
+    constexpr size_t EVENTS_SIZE{64};
+    
     constexpr std::optional<std::string_view> NOTFOUND_PATH{}; /** 404인 경우 보낼 html 경로 */
     constexpr std::optional<std::string_view> STATIC_PATH{"/static/"}; /** 정적 파일 경로, 빈 문자열인 경우 정적 파일 처리 안함 */
 }

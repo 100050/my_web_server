@@ -10,23 +10,30 @@
 
 SessionManager::SessionManager(int server_fd, sockaddr_in& address) 
     : server_fd(server_fd), address(address) {
-    // TODO: 수정
-    poll_fds.push_back({
-        .fd = server_fd,
-        .events = POLLIN,
-        .revents = 0
-    });
+    epoll_fd = epoll_create1(0);
+    epoll_event ev{
+        .events = EPOLLIN,
+        .data = {
+            .fd = server_fd
+        }
+    };
+    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, server_fd, &ev);
+
     sessions[server_fd] = {
         .deadline = std::chrono::steady_clock::time_point::max(),
         .fd = server_fd,
         .id = 0
     };
 
-    poll_fds.push_back({
-        .fd = wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC),
-        .events = POLLIN,
-        .revents = 0
-    });
+    wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    ev = {
+        .events = EPOLLIN,
+        .data = {
+            .fd = wake_fd
+        }
+    };
+    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, wake_fd, &ev);
+    
 }
 
 void SessionManager::worker(SessionManager& obj, int new_socket, std::uint64_t id) {
@@ -77,12 +84,13 @@ void SessionManager::wake_up() {
             remove_session(fd);
         } 
         else {
-            for (auto iter = poll_fds.begin(); iter != poll_fds.end(); iter++) {
-                if (iter->fd == fd) {
-                    iter->events = POLLIN;
-                    break;
+            epoll_event ev{
+                .events = EPOLLIN | EPOLLONESHOT,
+                .data = {
+                    .fd = fd
                 }
-            }
+            };
+            epoll_ctl(epoll_fd, EPOLL_CTL_MOD, fd, &ev);
 
             sessions[fd] = {
                 .deadline = std::chrono::steady_clock::now()
@@ -106,13 +114,9 @@ void SessionManager::accept_new_client() {
 }
 
 void SessionManager::handle_client_event(int fd) {
-    // fd가 속한 event를 잠시 제거, deadline 수정
-    for (pollfd& poll_fd : poll_fds) {
-        if (poll_fd.fd == fd) {
-            poll_fd.events = 0;
-            break;
-        }
-    }
+    // EPOLLONESHOT이므로 안해도 됨
+    // epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
+
     // thread_pool에 보내기 전에 연결이 끊겼는지 확인
     char byte;
     if (recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0) {
@@ -167,42 +171,43 @@ void SessionManager::remove_expired_sessions() {
 
 void SessionManager::run() {
     while (true) {
-        int ready = poll(poll_fds.data(), poll_fds.size(), calculate_poll_timeout_ms());
-            
-        remove_expired_sessions();
+        std::vector<epoll_event> events{config::EVENTS_SIZE};
+        int ready = epoll_wait(epoll_fd, events.data(), events.size(), calculate_poll_timeout_ms());
 
-        for (int i = 0; i < poll_fds.size(); i++) {
-            if (poll_fds[i].fd == wake_fd) {
-                if (poll_fds[i].revents & POLLIN) {
-                    wake_up();
-                }
+        remove_expired_sessions();
+        
+        for (int i = 0; i < ready; i++) {
+            if (events[i].data.fd == wake_fd && (events[i].events & EPOLLIN)) {
+                wake_up();
                 break;
             }
         }
 
-        for (int i = 0; i < poll_fds.size(); i++) {
-            if (poll_fds[i].revents == 0) continue;
+        for (int i = 0; i < ready; i++) {
+            if (events[i].events == 0) continue;
             
-            if (poll_fds[i].revents & POLLIN) {
-                if (poll_fds[i].fd == server_fd) 
+            if (events[i].events & EPOLLIN) {
+                if (events[i].data.fd == server_fd) 
                     accept_new_client();
-                else if (poll_fds[i].fd != wake_fd)
-                    handle_client_event(poll_fds[i].fd);
+                else if (events[i].data.fd != wake_fd)
+                    handle_client_event(events[i].data.fd);
             }
-            else if (poll_fds[i].revents & POLLHUP) {
+            else if (events[i].events & EPOLLHUP) {
                 // remove 수정
-                remove_session(poll_fds[i].fd);
+                remove_session(events[i].data.fd);
             }
         }
     }
 }
 
 void SessionManager::add_session(int fd) {
-    poll_fds.push_back({
-        .fd = fd,
-        .events = POLLIN,
-        .revents = 0
-    });
+    epoll_event ev{
+        .events = EPOLLIN | EPOLLONESHOT,
+        .data = {
+            .fd = fd
+        }
+    };
+    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
     sessions[fd] = {
         .deadline = std::chrono::steady_clock::now()
               + std::chrono::milliseconds(config::TIMEOUT),
@@ -214,17 +219,9 @@ void SessionManager::add_session(int fd) {
     });
 }
 
-std::vector<pollfd>::iterator SessionManager::remove_session(std::vector<pollfd>::iterator iter) {
-    sessions.erase(iter->fd);
-    close(iter->fd);
-    return poll_fds.erase(iter);
-}
-
 void SessionManager::remove_session(int fd) {
-    for (auto iter = poll_fds.begin(); iter != poll_fds.end(); iter++) {
-        if (iter->fd == fd) {
-            remove_session(iter);
-            break;
-        }
-    }
+    // TODO: 수정
+    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
+    sessions.erase(fd);
+    close(fd);
 }
