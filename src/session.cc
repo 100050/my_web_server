@@ -2,6 +2,7 @@
 #include <chrono>
 #include <syncstream>
 #include <sys/socket.h>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include "session.h"
 #include "http.h"
@@ -10,15 +11,12 @@
 
 SessionManager::SessionManager(int server_fd, sockaddr_in& address) 
     : server_fd(server_fd), address(address) {
-    epoll_fd = epoll_create1(0);
-    epoll_event ev{
-        .events = EPOLLIN,
-        .data = {
-            .fd = server_fd
-        }
-    };
-    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, server_fd, &ev);
-
+    io_uring_queue_init(config::EVENTS_SIZE, &ring, 0);
+    
+    auto* sqe = io_uring_get_sqe(&ring);
+    io_uring_prep_poll_multishot(sqe, server_fd, POLLIN);
+    io_uring_sqe_set_data64(sqe, server_fd);
+    
     sessions[server_fd] = {
         .deadline = std::chrono::steady_clock::time_point::max(),
         .fd = server_fd,
@@ -26,14 +24,11 @@ SessionManager::SessionManager(int server_fd, sockaddr_in& address)
     };
 
     wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    ev = {
-        .events = EPOLLIN,
-        .data = {
-            .fd = wake_fd
-        }
-    };
-    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, wake_fd, &ev);
+    sqe = io_uring_get_sqe(&ring);
+    io_uring_prep_poll_multishot(sqe, wake_fd, POLLIN);
+    io_uring_sqe_set_data64(sqe, wake_fd);
     
+    io_uring_submit(&ring);
 }
 
 void SessionManager::worker(SessionManager& obj, int new_socket, std::uint64_t id) {
@@ -63,12 +58,12 @@ void SessionManager::worker(SessionManager& obj, int new_socket, std::uint64_t i
     }
     else fail = true;
 
-    std::uint64_t v = 1;
-    write(obj.wake_fd, &v, 8);
     {
         std::lock_guard lock{obj.mtx};
         obj.completions.push_back({ new_socket, fail });
     }
+    std::uint64_t v = 1;
+    write(obj.wake_fd, &v, 8);
 }
 
 void SessionManager::wake_up() {
@@ -84,13 +79,10 @@ void SessionManager::wake_up() {
             remove_session(fd);
         } 
         else {
-            epoll_event ev{
-                .events = EPOLLIN | EPOLLONESHOT,
-                .data = {
-                    .fd = fd
-                }
-            };
-            epoll_ctl(epoll_fd, EPOLL_CTL_MOD, fd, &ev);
+            auto* sqe = io_uring_get_sqe(&ring);
+        
+            io_uring_prep_poll_add(sqe, fd, POLLIN);
+            io_uring_sqe_set_data64(sqe, fd);
 
             sessions[fd] = {
                 .deadline = std::chrono::steady_clock::now()
@@ -103,19 +95,30 @@ void SessionManager::wake_up() {
             });
         }
     }
+    io_uring_submit(&ring);
 }
 
 void SessionManager::accept_new_client() {
-    int addrlen = sizeof(address);
-    int new_socket = accept4(server_fd, (struct sockaddr*)&address, (socklen_t*)&addrlen, SOCK_NONBLOCK);
-    std::osyncstream(std::cout) << "소켓: " << new_socket << " 추가" << std::endl;
+    while (true) {
+        int addrlen = sizeof(address);
+        int new_socket = accept4(server_fd, (struct sockaddr*)&address, (socklen_t*)&addrlen, SOCK_NONBLOCK);
+        std::osyncstream(std::cout) << "소켓: " << new_socket << " 추가" << std::endl;
+
+        if (new_socket >= 0) {
+            add_session(new_socket);
+            continue;
+        }
+
+        if (errno == EINTR)
+            continue;
+
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            break;
+    }
     
-    add_session(new_socket);
 }
 
 void SessionManager::handle_client_event(int fd) {
-    // EPOLLONESHOT이므로 안해도 됨
-    // epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
 
     // thread_pool에 보내기 전에 연결이 끊겼는지 확인
     char byte;
@@ -171,43 +174,65 @@ void SessionManager::remove_expired_sessions() {
 
 void SessionManager::run() {
     while (true) {
-        std::vector<epoll_event> events{config::EVENTS_SIZE};
-        int ready = epoll_wait(epoll_fd, events.data(), events.size(), calculate_poll_timeout_ms());
+        io_uring_cqe* cqe = nullptr;
+        
+        int ms = calculate_poll_timeout_ms();
+        __kernel_timespec timeout{};
+        __kernel_timespec* timeout_ptr = nullptr;
+        
+
+        if (ms >= 0) {
+            timeout.tv_sec = ms / 1000;
+            timeout.tv_nsec = (ms % 1000) * 1'000'000;
+            timeout_ptr = &timeout;
+        }
+
+        int ready = io_uring_wait_cqe_timeout(&ring, &cqe, timeout_ptr);
+        if (ready != 0) continue;
 
         remove_expired_sessions();
-        
-        for (int i = 0; i < ready; i++) {
-            if (events[i].data.fd == wake_fd && (events[i].events & EPOLLIN)) {
+
+        io_uring_cqe* cqes[config::EVENTS_SIZE];
+        unsigned count = io_uring_peek_batch_cqe(&ring, cqes, config::EVENTS_SIZE);
+        if (count == -EAGAIN) continue;
+        for (int i = 0; i < count; i++) {
+            auto* cqe = cqes[i];
+            int fd = static_cast<int>(io_uring_cqe_get_data64(cqe));
+            if (fd == wake_fd && (cqe->res & POLLIN)) {
                 wake_up();
+                
                 break;
             }
+            
         }
 
-        for (int i = 0; i < ready; i++) {
-            if (events[i].events == 0) continue;
-            
-            if (events[i].events & EPOLLIN) {
-                if (events[i].data.fd == server_fd) 
+        for (int i = 0; i < count; i++) {
+            auto* cqe = cqes[i];
+            int fd = static_cast<int>(io_uring_cqe_get_data64(cqe));
+            if (cqe->res == 0) continue;
+            if (fd == CANCLE_ID) continue;
+
+            if (cqe->res & POLLIN) {
+                if (fd == server_fd)  
                     accept_new_client();
-                else if (events[i].data.fd != wake_fd)
-                    handle_client_event(events[i].data.fd);
+                else if (fd != wake_fd)
+                    handle_client_event(fd);
             }
-            else if (events[i].events & EPOLLHUP) {
+            else if (cqe->res & POLLHUP) {
                 // remove 수정
-                remove_session(events[i].data.fd);
+                remove_session(fd);
             }
         }
+        if (count != -EAGAIN) io_uring_cq_advance(&ring, count);
     }
 }
 
 void SessionManager::add_session(int fd) {
-    epoll_event ev{
-        .events = EPOLLIN | EPOLLONESHOT,
-        .data = {
-            .fd = fd
-        }
-    };
-    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+    auto* sqe = io_uring_get_sqe(&ring);
+    io_uring_prep_poll_add(sqe, fd, POLLIN);
+    io_uring_sqe_set_data64(sqe, fd);
+    io_uring_submit(&ring);
+
     sessions[fd] = {
         .deadline = std::chrono::steady_clock::now()
               + std::chrono::milliseconds(config::TIMEOUT),
@@ -220,8 +245,10 @@ void SessionManager::add_session(int fd) {
 }
 
 void SessionManager::remove_session(int fd) {
-    // TODO: 수정
-    epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr);
+    auto* sqe = io_uring_get_sqe(&ring);
+    io_uring_prep_poll_remove(sqe, fd);
+    io_uring_sqe_set_data64(sqe, CANCLE_ID);
+
     sessions.erase(fd);
     close(fd);
 }

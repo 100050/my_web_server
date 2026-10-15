@@ -1,5 +1,6 @@
 CC = g++
 CXXFLAGS = -Wall -Wextra -O2 -std=c++20
+LIB = -luring
 TARGET = main
 
 # 소스 파일 디렉토리
@@ -18,7 +19,7 @@ $(SRC_DIR)/%.o : $(SRC_DIR)/%.cc
 	$(CC) $(CXXFLAGS) -c $< -o $@ -MD
 
 $(TARGET) : $(OBJECTS)
-	$(CC) $(CXXFLAGS) $(OBJECTS) -o $(TARGET)
+	$(CC) $(CXXFLAGS) $(OBJECTS) -o $(TARGET) $(LIB)
 
 .PHONY: clean all
 clean:

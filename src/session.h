@@ -3,7 +3,7 @@
 #include <queue>
 #include <unordered_map>
 #include <mutex>
-#include <sys/epoll.h>
+#include <liburing.h>
 #include <unistd.h>
 #include <netinet/in.h> 
 #include "thread_pool.h"
@@ -20,9 +20,12 @@ struct Session {
 };
 
 class SessionManager {
+    const int CANCLE_ID = -1;
+
     std::uint64_t cid = 1;
-    int server_fd, wake_fd, epoll_fd;
+    int server_fd, wake_fd;
     std::mutex mtx;
+    io_uring ring;
     std::vector<std::pair<int, bool>> completions; // (fd, fail)
     sockaddr_in address;
     std::unordered_map<int, Session> sessions;
