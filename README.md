@@ -48,10 +48,11 @@ flowchart TD
 
 
 # 프로젝트 실행 방법
-1. ./init.sh
-2. config.h 설정
-3. make
-4. sudo ./main > /dev/null
+1. git clone https://github.com/100050/my_web_server.git 
+2. ./init.sh
+3. config.h 설정
+4. make
+5. sudo ./main > /dev/null
 
 
 # 문제 해결 및 성능 개선
