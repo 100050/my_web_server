@@ -2,7 +2,10 @@
 *.d
 main
 
-static/
+benchmark.py
+plot_benchmark.py
+nginx.conf
+
 .vscode/
 node_modules/
 __pycache__/
